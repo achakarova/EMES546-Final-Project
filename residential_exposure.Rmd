@@ -1,0 +1,1039 @@
+---
+title: "residential_exposure"
+author: "Maeve Lee"
+date: "2026-11-23"
+output: html_document
+---
+```{r}
+install.packages(c(
+  "sf", "terra", "dplyr",
+  "ggplot2", "tigris", "tidyr"
+))
+```
+
+```{r}
+library(sf)
+library(terra)
+library(dplyr)
+library(ggplot2)
+library(tigris)
+library(tidyr)
+library(exactextractr)
+```
+
+```{r}
+# Download Oregon county boundaries
+oregon <- counties(
+  state = "OR",
+  year = 2023,
+  cb = TRUE,
+  class = "sf"
+)
+
+# Check the number of counties
+nrow(oregon)
+
+# Check county names
+oregon$NAME
+
+# Transform to a projected coordinate system
+oregon <- st_transform(oregon, 5070)
+```
+
+```{r}
+ggplot(oregon) +
+  geom_sf(fill = "lightgray", color = "white") +
+  geom_sf_text(aes(label = NAME), size = 2) +
+  labs(
+    title = "Oregon's 36 Counties"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+# Set the geodatabase path
+gdb_path <- "OR_Structures_20260913/OR_Structures.gdb"
+
+# Check available layers
+st_layers(gdb_path)
+```
+
+```{r}
+gdb_path <- "OR_Structures_20260913/OR_Structures.gdb"
+
+layer_name <- st_layers(gdb_path)$name[1]
+
+buildings <- st_read(
+  gdb_path,
+  layer = layer_name,
+  quiet = TRUE
+)
+
+nrow(buildings)
+names(buildings)
+st_crs(buildings)
+```
+
+```{r}
+table(buildings$OCC_CLS, useNA = "ifany")
+
+table(buildings$PRIM_OCC, useNA = "ifany")
+
+table(buildings$SEC_OCC, useNA = "ifany")
+```
+
+```{r}
+sum(is.na(buildings$OCC_CLS))
+
+sum(is.na(buildings$UUID))
+
+sum(duplicated(buildings$UUID) &
+      !is.na(buildings$UUID))
+```
+
+```{r}
+residential <- buildings %>%
+  filter(OCC_CLS == "Residential") %>%
+  select(UUID, BUILD_ID, PROP_CNTY, FIPS, PRIM_OCC)
+
+nrow(residential)
+
+table(residential$PRIM_OCC, useNA = "ifany")
+```
+
+```{r}
+sum(is.na(residential$PROP_CNTY))
+
+sum(is.na(residential$FIPS))
+
+table(residential$PROP_CNTY, useNA = "ifany")
+
+length(unique(residential$PROP_CNTY))
+```
+
+```{r}
+county_counts <- residential %>%
+  st_drop_geometry() %>%
+  count(PROP_CNTY, name = "residential_buildings") %>%
+  arrange(desc(residential_buildings))
+
+print(county_counts, n = Inf)
+
+nrow(county_counts)
+```
+
+```{r}
+data.frame(
+  total_buildings = nrow(buildings),
+  residential_buildings = nrow(residential),
+  pct_residential = 100 * nrow(residential) / nrow(buildings)
+)
+```
+
+```{r}
+county_check <- residential %>%
+  st_drop_geometry() %>%
+  distinct(PROP_CNTY, FIPS) %>%
+  mutate(FIPS = as.character(FIPS)) %>%
+  left_join(
+    oregon %>%
+      st_drop_geometry() %>%
+      select(NAME, GEOID),
+    by = c("FIPS" = "GEOID")
+  )
+
+county_check
+
+sum(is.na(county_check$NAME))
+
+sum(county_check$PROP_CNTY != county_check$NAME,
+    na.rm = TRUE)
+```
+
+```{r}
+if ("PROP_CNTY" %in% names(residential)) {
+  residential <- residential %>%
+    rename(county = PROP_CNTY)
+}
+
+if ("PROP_CNTY" %in% names(county_counts)) {
+  county_counts <- county_counts %>%
+    rename(county = PROP_CNTY)
+}
+
+saveRDS(residential, "oregon_residential.rds")
+
+write.csv(
+  county_counts,
+  "oregon_residential_counts.csv",
+  row.names = FALSE
+)
+```
+
+```{r}
+rm(buildings)
+gc()
+```
+
+# Visualization Packages
+```{r}
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(scales)
+library(knitr)
+library(sf)
+library(terra)
+
+theme_set(theme_minimal(base_size = 12))
+```
+# Building inventory summary table
+```{r}
+inventory_summary <- data.frame(
+  Metric = c(
+    "Total buildings",
+    "Residential buildings",
+    "Percentage residential",
+    "Counties represented"
+  ),
+  Value = c(
+    comma(1963870),
+    comma(nrow(residential)),
+    percent(nrow(residential) / 1963870,
+            accuracy = 0.01),
+    nrow(county_counts)
+  )
+)
+
+kable(
+  inventory_summary,
+  caption = "Table 1. Summary of Oregon building inventory.",
+  align = c("l", "r")
+)
+```
+
+# Residential building distribution map
+```{r}
+inventory_map <- oregon %>%
+  left_join(
+    county_counts,
+    by = c("NAME" = "county")
+  )
+
+ggplot(inventory_map) +
+  geom_sf(
+    aes(fill = residential_buildings),
+    color = "white",
+    linewidth = 0.3
+  ) +
+  scale_fill_viridis_c(
+    option = "C",
+    labels = comma
+  ) +
+  labs(
+    title = "Residential Building Inventory in Oregon",
+    subtitle = "Building counts across 36 counties",
+    fill = "Buildings"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    legend.position = "right"
+  )
+```
+
+
+# B2. Assign Wildfire Hazard Categories
+```{r}
+whp_path <- "Data/whp2023_GeoTIF/whp2023_cls_conus.tif"
+
+file.exists(whp_path)
+```
+
+```{r}
+whp <- rast(whp_path)
+
+whp
+crs(whp)
+res(whp)
+levels(whp)
+```
+```{r}
+oregon_raster_crs <- st_transform(
+  oregon,
+  crs(whp)
+)
+
+whp_oregon <- crop(
+  whp,
+  vect(oregon_raster_crs)
+)
+
+plot(whp_oregon)
+```
+
+```{r}
+freq(whp_oregon)
+
+levels(whp_oregon)
+```
+```{r}
+writeRaster(
+  whp_oregon,
+  "whp_oregon.tif",
+  overwrite = TRUE
+)
+```
+
+```{r}
+plot(whp_oregon)
+
+plot(
+  st_geometry(oregon_raster_crs),
+  add = TRUE,
+  border = "black",
+  lwd = 0.5
+)
+```
+```{r}
+table(st_geometry_type(residential))
+
+sum(st_is_empty(residential))
+
+st_crs(residential)
+```
+```{r}
+residential <- st_transform(residential, 5070)
+
+res_points <- st_point_on_surface(residential)
+
+nrow(res_points)
+
+sum(st_is_empty(res_points))
+```
+
+```{r}
+saveRDS(
+  res_points,
+  "oregon_residential_points.rds"
+)
+```
+
+```{r}
+res_points_raster <- st_transform(
+  res_points,
+  crs(whp_oregon)
+)
+```
+
+```{r}
+hazard_values <- terra::extract(
+  whp_oregon,
+  vect(res_points_raster),
+  raw = TRUE
+)
+
+head(hazard_values)
+
+dim(hazard_values)
+
+table(hazard_values[, 2], useNA = "ifany")
+```
+```{r}
+stopifnot(
+  nrow(hazard_values) == nrow(res_points),
+  all(hazard_values[, 1] == seq_len(nrow(res_points)))
+)
+
+res_points$hazard_code <- hazard_values[, 2]
+
+table(
+  res_points$hazard_code,
+  useNA = "ifany"
+)
+```
+
+# Assign readable hazard labels
+```{r}
+res_points <- res_points %>%
+  mutate(
+    hazard_category = case_when(
+      hazard_code == 1 ~ "Very Low",
+      hazard_code == 2 ~ "Low",
+      hazard_code == 3 ~ "Moderate",
+      hazard_code == 4 ~ "High",
+      hazard_code == 5 ~ "Very High",
+      hazard_code == 6 ~ "Non-burnable",
+      hazard_code == 7 ~ "Water",
+      TRUE ~ "Missing"
+    )
+  )
+
+table(res_points$hazard_category)
+```
+
+# Calculate classification coverage
+```{r}
+classification_summary <- res_points %>%
+  st_drop_geometry() %>%
+  summarise(
+    total_buildings = n(),
+    valid_buildings = sum(hazard_code %in% 1:7),
+    missing_buildings = sum(!hazard_code %in% 1:7),
+    pct_valid = 100 * valid_buildings / total_buildings
+  )
+
+classification_summary
+```
+```{r}
+saveRDS(
+  res_points,
+  "oregon_residential_hazard.rds"
+)
+```
+
+# Calculate the percentage of buildings in each category
+```{r}
+hazard_summary <- res_points %>%
+  st_drop_geometry() %>%
+  count(hazard_category) %>%
+  mutate(
+    percentage = 100 * n / sum(n)
+  )
+
+hazard_summary
+```
+
+# Statewide hazard distribution table
+```{r}
+hazard_order <- c(
+  "Very Low", "Low", "Moderate",
+  "High", "Very High",
+  "Non-burnable", "Water", "Missing"
+)
+
+hazard_summary <- hazard_summary %>%
+  mutate(
+    hazard_category = factor(
+      hazard_category,
+      levels = hazard_order
+    )
+  ) %>%
+  arrange(hazard_category)
+
+hazard_summary %>%
+  mutate(
+    n = comma(n),
+    percentage = sprintf("%.2f%%", percentage)
+  ) %>%
+  kable(
+    col.names = c(
+      "Hazard Category",
+      "Residential Buildings",
+      "Percentage"
+    ),
+    caption = "Table 2. Statewide residential building exposure by wildfire hazard category."
+  )
+```
+# Hazard distribution bar chart
+```{r}
+hazard_colors <- c(
+  "Very Low" = "#2E8B57",
+  "Low" = "#91CF60",
+  "Moderate" = "#FEE08B",
+  "High" = "#FC8D59",
+  "Very High" = "#D73027",
+  "Non-burnable" = "#BDBDBD",
+  "Water" = "#74ADD1",
+  "Missing" = "#333333"
+)
+
+ggplot(
+  hazard_summary,
+  aes(
+    x = hazard_category,
+    y = percentage,
+    fill = hazard_category
+  )
+) +
+  geom_col(width = 0.7) +
+  geom_text(
+    aes(label = sprintf("%.2f%%", percentage)),
+    hjust = -0.15,
+    size = 3.5
+  ) +
+  coord_flip() +
+  scale_fill_manual(values = hazard_colors) +
+  scale_y_continuous(
+    labels = label_number(suffix = "%"),
+    expand = expansion(mult = c(0, 0.15))
+  ) +
+  labs(
+    title = "Residential Buildings by Wildfire Hazard",
+    subtitle = "Statewide distribution of Oregon residential buildings",
+    x = NULL,
+    y = "Percentage of residential buildings"
+  ) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold")
+  )
+```
+
+# B3. Compare Exposure
+# B3.1. Count residential buildings by hazard category and county
+```{r}
+library(tidyr)
+
+hazard_counts <- res_points %>%
+  st_drop_geometry() %>%
+  count(county, hazard_category,
+        name = "building_count") %>%
+  pivot_wider(
+    names_from = hazard_category,
+    values_from = building_count,
+    values_fill = 0
+  )
+
+hazard_counts
+```
+
+```{r}
+nrow(hazard_counts)
+
+sum(hazard_counts[, -1])
+```
+
+# B3.2. Calculate county-level building exposure
+```{r}
+building_exposure <- res_points %>%
+  st_drop_geometry() %>%
+  group_by(county) %>%
+  summarise(
+    total_buildings = n(),
+
+    valid_buildings = sum(hazard_code %in% 1:7),
+
+    valid_land_buildings = sum(hazard_code %in% 1:6),
+
+    water_buildings = sum(hazard_code == 7, na.rm = TRUE),
+
+    high_buildings = sum(hazard_code == 4, na.rm = TRUE),
+
+    very_high_buildings = sum(hazard_code == 5, na.rm = TRUE),
+
+    exposed_buildings = high_buildings + very_high_buildings,
+
+    pct_valid = 100 * valid_buildings / total_buildings,
+
+    pct_buildings_high = 100 * exposed_buildings /
+      valid_land_buildings,
+
+    pct_buildings_high_all = 100 * exposed_buildings /
+      total_buildings,
+
+    .groups = "drop"
+  ) %>%
+  arrange(desc(pct_buildings_high))
+
+building_exposure
+```
+
+# B3.3. Verify the results
+```{r}
+sum(building_exposure$total_buildings)
+
+sum(building_exposure$exposed_buildings)
+
+nrow(building_exposure)
+```
+
+```{r}
+building_exposure %>%
+  select(
+    county,
+    total_buildings,
+    exposed_buildings,
+    pct_buildings_high
+  ) %>%
+  slice_head(n = 10)
+```
+
+# B3.4. Prepare the raster for land exposure analysis
+```{r}
+library(terra)
+library(sf)
+library(exactextractr)
+
+whp_path <- "Data/whp2023_GeoTIF/whp2023_cls_conus.tif"
+
+whp <- rast(whp_path)
+
+oregon_raster_crs <- st_transform(
+  oregon,
+  crs(whp)
+)
+
+whp_oregon <- crop(
+  whp,
+  vect(oregon_raster_crs)
+)
+
+whp_numeric <- whp_oregon
+
+levels(whp_numeric) <- NULL
+
+freq(whp_numeric)
+```
+```{r}
+writeRaster(
+  whp_numeric,
+  "oregon_whp_numeric.tif",
+  overwrite = TRUE
+)
+
+whp_numeric <- rast("oregon_whp_numeric.tif")
+```
+
+# B3.5. Create binary hazard rasters
+```{r}
+high_land <- ifel(
+  whp_numeric %in% c(4, 5),
+  1,
+  ifel(whp_numeric %in% 1:6, 0, NA)
+)
+
+valid_land <- ifel(
+  whp_numeric %in% 1:6,
+  1,
+  NA
+)
+
+freq(high_land)
+freq(valid_land)
+```
+
+```{r}
+plot(
+  high_land,
+  col = c("grey85", "firebrick"),
+  main = "High and Very High Wildfire Hazard in Oregon",
+  legend = FALSE,
+  axes = FALSE
+)
+
+plot(
+  st_geometry(oregon_raster_crs),
+  add = TRUE,
+  border = "grey30",
+  lwd = 0.5
+)
+
+legend(
+  "bottomleft",
+  legend = c(
+    "Other classified land",
+    "High / Very High Hazard"
+  ),
+  fill = c("grey85", "firebrick"),
+  bty = "n",
+  cex = 0.8
+)
+```
+# B3.6. Calculate land area by county
+```{r}
+cell_area <- cellSize(
+  whp_numeric,
+  unit = "km"
+)
+
+high_area_raster <- high_land * cell_area
+
+valid_area_raster <- valid_land * cell_area
+```
+
+```{r}
+high_area <- exact_extract(
+  high_area_raster,
+  oregon_raster_crs,
+  "sum"
+)
+
+valid_area <- exact_extract(
+  valid_area_raster,
+  oregon_raster_crs,
+  "sum"
+)
+```
+
+```{r}
+library(dplyr)
+
+land_exposure <- data.frame(
+  county = oregon_raster_crs$NAME,
+  high_area_km2 = high_area,
+  valid_land_km2 = valid_area
+) %>%
+  mutate(
+    pct_land_high = 100 * high_area_km2 /
+      valid_land_km2
+  ) %>%
+  arrange(desc(pct_land_high))
+
+land_exposure
+```
+```{r}
+nrow(land_exposure)
+
+sum(is.na(land_exposure$pct_land_high))
+
+range(land_exposure$pct_land_high)
+
+sum(land_exposure$valid_land_km2)
+```
+```{r}
+library(knitr)
+
+land_exposure %>%
+  kable(
+    digits = 2,
+    col.names = c(
+      "County",
+      "High Hazard Area (km²)",
+      "Classified Land Area (km²)",
+      "High Hazard Land (%)"
+    ),
+    format.args = list(big.mark = ","),
+    caption = "County-level land exposure to high and very high wildfire hazard."
+  )
+```
+```{r}
+library(ggplot2)
+library(scales)
+
+land_map <- oregon %>%
+  left_join(
+    land_exposure,
+    by = c("NAME" = "county")
+  )
+
+ggplot(land_map) +
+  geom_sf(
+    aes(fill = pct_land_high),
+    color = "white",
+    linewidth = 0.3
+  ) +
+  scale_fill_gradient(
+    low = "#FFF5EB",
+    high = "#99000D",
+    labels = label_number(suffix = "%")
+  ) +
+  labs(
+    title = "Wildfire Hazard Across Oregon Counties",
+    subtitle = "Percentage of classified land in high and very high hazard zones",
+    fill = "Land share"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold")
+  )
+```
+# B3.7. Combine building and land exposure
+```{r}
+exposure_summary <- building_exposure %>%
+  left_join(
+    land_exposure,
+    by = "county"
+  ) %>%
+  mutate(
+    exposure_difference =
+      pct_buildings_high - pct_land_high,
+
+    exposure_ratio = if_else(
+      pct_land_high > 0,
+      pct_buildings_high / pct_land_high,
+      NA_real_
+    ),
+
+    disproportionate_exposure =
+      pct_buildings_high > pct_land_high
+  )
+
+exposure_summary
+```
+
+```{r}
+exposure_summary %>%
+  select(
+    county,
+    exposed_buildings,
+    pct_buildings_high,
+    pct_land_high,
+    exposure_difference,
+    exposure_ratio
+  ) %>%
+  arrange(desc(exposure_difference))
+```
+# B3.8. Save your final county-level results
+```{r}
+write.csv(
+  exposure_summary,
+  "oregon_county_wildfire_exposure.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  hazard_counts,
+  "oregon_buildings_by_hazard_category.csv",
+  row.names = FALSE
+)
+```
+
+# County-level exposure table
+```{r}
+exposure_summary %>%
+  select(
+    county,
+    total_buildings,
+    exposed_buildings,
+    pct_buildings_high,
+    pct_land_high,
+    exposure_difference
+  ) %>%
+  arrange(desc(pct_buildings_high)) %>%
+  mutate(
+    across(
+      c(pct_buildings_high,
+        pct_land_high,
+        exposure_difference),
+      ~ round(.x, 2)
+    )
+  ) %>%
+  kable(
+    col.names = c(
+      "County",
+      "Residential Buildings",
+      "Exposed Buildings",
+      "Building Share (%)",
+      "Land Share (%)",
+      "Difference (pp)"
+    ),
+    format.args = list(big.mark = ","),
+    caption = "Table 3. Residential building and land exposure to high and very high wildfire hazard by county."
+  )
+```
+
+# Map of exposed building counts
+```{r}
+exposure_map <- oregon %>%
+  left_join(
+    exposure_summary,
+    by = c("NAME" = "county")
+  )
+
+p_count <- ggplot(exposure_map) +
+  geom_sf(
+    aes(fill = exposed_buildings),
+    color = "white",
+    linewidth = 0.3
+  ) +
+  scale_fill_gradient(
+    low = "#FFF5EB",
+    high = "#99000D",
+    labels = comma
+  ) +
+  labs(
+    title = "Residential Buildings Exposed to Wildfire Hazard",
+    subtitle = "Buildings in high and very high hazard zones",
+    fill = "Buildings"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold")
+  )
+
+p_count
+```
+
+# Map of exposed building percentages
+```{r}
+p_pct <- ggplot(exposure_map) +
+  geom_sf(
+    aes(fill = pct_buildings_high),
+    color = "white",
+    linewidth = 0.3
+  ) +
+  scale_fill_gradient(
+    low = "#FFF5EB",
+    high = "#99000D",
+    labels = label_number(suffix = "%")
+  ) +
+  labs(
+    title = "Relative Residential Wildfire Exposure",
+    subtitle = "Share of land-classified residential buildings in high or very high hazard zones",
+    fill = "Exposure (%)"
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(face = "bold")
+  )
+
+p_pct
+```
+
+# Building share versus land share
+```{r}
+ggplot(
+  exposure_summary,
+  aes(
+    y = reorder(county, pct_buildings_high)
+  )
+) +
+  geom_segment(
+    aes(
+      x = pct_land_high,
+      xend = pct_buildings_high,
+      yend = reorder(county, pct_buildings_high)
+    ),
+    color = "grey70",
+    linewidth = 0.8
+  ) +
+  geom_point(
+    aes(
+      x = pct_land_high,
+      color = "Land share"
+    ),
+    size = 2.8
+  ) +
+  geom_point(
+    aes(
+      x = pct_buildings_high,
+      color = "Building share"
+    ),
+    size = 2.8
+  ) +
+  scale_color_manual(
+    values = c(
+      "Land share" = "steelblue",
+      "Building share" = "firebrick"
+    )
+  ) +
+  scale_x_continuous(
+    labels = label_number(suffix = "%")
+  ) +
+  labs(
+    title = "Residential Building Exposure versus Land Exposure",
+    subtitle = "High and very high wildfire hazard zones",
+    x = "Percentage",
+    y = NULL,
+    color = NULL
+  ) +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "bold"),
+    panel.grid.major.y = element_blank()
+  )
+```
+
+# Building exposure versus land exposure scatterplot
+```{r}
+ggplot(
+  exposure_summary,
+  aes(
+    x = pct_land_high,
+    y = pct_buildings_high
+  )
+) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed",
+    color = "grey40"
+  ) +
+  geom_point(
+    aes(size = total_buildings),
+    color = "firebrick",
+    alpha = 0.7
+  ) +
+  geom_text(
+    data = exposure_summary %>%
+      filter(county %in% c(
+        "Lane", "Jackson", "Deschutes"
+      )),
+    aes(label = county),
+    vjust = -1,
+    size = 3.5
+  ) +
+  scale_size_continuous(labels = comma) +
+  scale_x_continuous(
+    labels = label_number(suffix = "%")
+  ) +
+  scale_y_continuous(
+    labels = label_number(suffix = "%")
+  ) +
+  coord_equal() +
+  labs(
+    title = "Residential Exposure Relative to Land Hazard",
+    subtitle = "Dashed line represents equal building and land exposure shares",
+    x = "Land in high/very high hazard zones",
+    y = "Buildings in high/very high hazard zones",
+    size = "Residential buildings"
+  )
+```
+
+# Close-up maps for Lane, Jackson and Deschutes
+```{r}
+example_counties <- c(
+  "Lane", "Jackson", "Deschutes"
+)
+
+raster_colors <- unname(
+  hazard_colors[hazard_order[1:7]]
+)
+
+par(mfrow = c(1, 3))
+
+for (ct in example_counties) {
+
+  county_boundary <- oregon_raster_crs %>%
+    filter(NAME == ct)
+
+  county_hazard <- crop(
+    whp_oregon,
+    vect(county_boundary),
+    mask = TRUE
+  )
+
+  county_buildings <- res_points %>%
+    filter(
+      county == ct,
+      hazard_code %in% c(4, 5)
+    ) %>%
+    st_transform(crs(whp_oregon))
+
+  plot(
+    county_hazard,
+    col = raster_colors,
+    main = paste(ct, "County"),
+    axes = FALSE,
+    legend = FALSE
+  )
+
+  plot(
+    st_geometry(county_boundary),
+    add = TRUE,
+    border = "black"
+  )
+
+  plot(
+    st_geometry(county_buildings),
+    add = TRUE,
+    col = "black",
+    pch = 16,
+    cex = 0.15
+  )
+}
+
+par(mfrow = c(1, 1))
+```
+
