@@ -1,8 +1,11 @@
 ## Oregon gridMET: county VPD, GEV, GPD and sensitivity checks
 ## Usage examples are in the handoff message. This script does not download or overwrite input data.
 
-## 0. OPTIONS
-options_list <- list(stage = "audit", root = ".", start = "1979", end = "2024",
+## 0. WORKING DIRECTORY AND OPTIONS
+setwd("/nas/longleaf/home/achakaro/OregonProj/")
+county_file <- "cb_2018_us_county_500k/cb_2018_us_county_500k.shp" #county shapefile inside OregonProj
+
+options_list <- list(stage = "audit", start = "1979", end = "2024",
                      source = "netcdf", counties = "", bootstrap = "199",
                      threshold = "0.97")
 args <- commandArgs(trailingOnly = TRUE)
@@ -12,7 +15,7 @@ for (i in seq_along(args)[seq_along(args) %% 2 == 1]) {
   if (!startsWith(args[i], "--") || !key %in% names(options_list)) stop("Unknown option: ", args[i])
   options_list[[key]] <- args[i + 1]
 }
-stage <- match.arg(options_list$stage, c("audit", "prepare", "fit", "all"))
+stage <- match.arg(options_list$stage, c("setup", "audit", "prepare", "fit", "all"))
 input_source <- match.arg(options_list$source, c("netcdf", "csv"))
 start <- as.integer(options_list$start)
 end <- as.integer(options_list$end)
@@ -21,23 +24,50 @@ primary_p <- as.numeric(options_list$threshold)
 stopifnot(!anyNA(c(start, end, B, primary_p)), start <= end, B >= 0,
           primary_p %in% c(0.95, 0.97, 0.98))
 years <- seq.int(start, end)
-root <- normalizePath(path.expand(options_list$root), mustWork = TRUE)
-weather <- file.path(root, "OR_Weather")
-shape <- file.path(root, "OR_Shape")
-nc_paths <- file.path(weather, paste0("vpd_", years, ".nc"))
-csv_paths <- Sys.glob(file.path(weather, "41_*", "vpd.csv"))
+## Package setup is separate from data preparation and reuses the job's R module.
+r_lib <- file.path(".R-library", R.version$platform, as.character(getRversion()))
+if (stage == "setup") dir.create(r_lib, recursive = TRUE, showWarnings = FALSE)
+if (dir.exists(r_lib)) .libPaths(c(r_lib, .libPaths()))
+nc_paths <- paste0("OR_Weather/vpd_", years, ".nc")
+csv_paths <- Sys.glob("OR_Weather/41_*/vpd.csv")
 county_name <- function(path) sub("^41_", "", basename(dirname(path)))
-output <- file.path(root, "VPD_outputs", paste(input_source, start, end, sep = "_"))
+output <- file.path("VPD_outputs", paste(input_source, start, end, sep = "_"))
 series_path <- file.path(output, "county_daily_vpd.csv")
 season_dates <- function(year) seq(as.Date(paste0(year, "-05-01")),
                                    as.Date(paste0(year, "-10-31")), by = "day")
 expected_dates <- season_dates(start)
 for (year in years[-1]) expected_dates <- c(expected_dates, season_dates(year))
 
+package_errors <- function(packages) {
+  vapply(stats::setNames(packages, packages), function(p) {
+    tryCatch({
+      loadNamespace(p)
+      ""
+    }, error = function(e) conditionMessage(e))
+  }, character(1))
+}
 need <- function(packages) {
-  absent <- packages[!vapply(packages, requireNamespace, logical(1), quietly = TRUE)]
-  if (length(absent)) stop("Install these R packages in the job's R environment: ",
-                           paste(absent, collapse = ", "))
+  issues <- package_errors(packages)
+  issues <- issues[nzchar(issues)]
+  if (length(issues)) {
+    stop("R packages did not load:\n", paste(names(issues), issues, sep = ": ", collapse = "\n"),
+         "\nRun sbatch OregonVPD.bash --stage setup with the same R module.", call. = FALSE)
+  }
+}
+if (stage == "setup") {
+  packages <- c("sf", "ncdf4", "extRemes", "ggplot2")
+  if (!dir.exists(r_lib) || file.access(r_lib, 2) != 0) stop("Cannot write to ", r_lib)
+  cat(R.version.string, "\nPackage library:", r_lib, "\n")
+  issues <- package_errors(packages)
+  install <- names(issues)[nzchar(issues)]
+  if (length(install)) {
+    cat("Installing:", paste(install, collapse = ", "), "\n")
+    repo <- Sys.getenv("OREGON_R_REPO", unset = "https://cloud.r-project.org")
+    install.packages(install, lib = normalizePath(r_lib), repos = repo, Ncpus = 1L, type = "source")
+  }
+  need(packages)
+  cat("Package check passed: sf, ncdf4, extRemes, ggplot2\n")
+  quit(save = "no")
 }
 write_table <- function(x, file) write.csv(x, file.path(output, file), row.names = FALSE)
 
@@ -62,7 +92,7 @@ if (stage == "audit") {
         if (length(valid)) format(max(valid)) else "NA",
         sum(!expected_dates %in% valid), "missing May-Oct days\n")
   }
-  shape_sample <- Sys.glob(file.path(shape, "41_*", "41_*.shp"))
+  shape_sample <- Sys.glob("OR_Shape/41_*/41_*.shp")
   if (length(shape_sample) && requireNamespace("sf", quietly = TRUE)) {
     sample <- sf::st_read(shape_sample[1], quiet = TRUE)
     cat("OR_Shape example:", basename(shape_sample[1]),
@@ -75,35 +105,28 @@ dir.create(output, recursive = TRUE, showWarnings = FALSE)
 ## A1. PREPARE MAY-OCT DAILY VPD
 read_counties <- function() {
   need("sf")
-  default <- file.path(root, "Shapefiles", "cb_2018_us_county_500k", "cb_2018_us_county_500k.shp")
-  path <- path.expand(options_list$counties)
-  if (nzchar(path) || file.exists(default)) {
-    if (!nzchar(path)) path <- default
-    counties <- sf::st_read(path, quiet = TRUE)
-    if (!all(c("STATEFP", "NAME") %in% names(counties))) {
-      stop("--counties needs a polygon file with STATEFP and NAME columns.")
-    }
-    counties <- counties[as.character(counties$STATEFP) == "41", "NAME", drop = FALSE]
-    names(counties)[names(counties) == "NAME"] <- "county"
-  } else {
-    paths <- Sys.glob(file.path(shape, "41_*", "41_*.shp"))
-    if (!length(paths)) stop("Pass --counties /path/to/county_polygons.shp.")
-    counties <- do.call(rbind, lapply(paths, function(p) {
-      s <- sf::st_read(p, quiet = TRUE)
-      if (is.na(sf::st_crs(s)) ||
-          any(!sf::st_geometry_type(s) %in% c("POLYGON", "MULTIPOLYGON"))) {
-        stop("OR_Shape is not a county polygon layer; pass --counties /path/to/county_polygons.shp.")
-      }
-      s <- sf::st_transform(sf::st_make_valid(s), 5070)
-      sf::st_sf(county = county_name(p), geometry = sf::st_union(sf::st_geometry(s)))
-    }))
+
+  path <- county_file #use the county shapefile path set at the top
+  if (nzchar(options_list$counties)) {
+    path <- path.expand(options_list$counties) #use --counties if provided
   }
+  if (!file.exists(path)) stop("County shapefile not found: ", path)
+
+  counties <- sf::st_read(path, quiet = TRUE)
+  if (!all(c("STATEFP", "NAME") %in% names(counties))) {
+    stop("County shapefile must have STATEFP and NAME columns.")
+  }
+
+  counties <- counties[as.character(counties$STATEFP) == "41", "NAME", drop = FALSE] #keep Oregon
+  names(counties)[names(counties) == "NAME"] <- "county"
+
   if (nrow(counties) != 36L || anyDuplicated(counties$county) ||
       anyNA(counties$county) || is.na(sf::st_crs(counties)) ||
       any(!sf::st_geometry_type(counties) %in% c("POLYGON", "MULTIPOLYGON"))) {
     stop("Expected 36 uniquely named Oregon county polygons with a CRS.")
   }
-  counties <- sf::st_make_valid(sf::st_transform(counties, 5070))
+
+  counties <- sf::st_make_valid(sf::st_transform(counties, 5070)) #equal-area projection for weighting
   counties[order(counties$county), ]
 }
 
@@ -322,7 +345,10 @@ fit_county <- function(x, county) {
   x <- x[order(x$date), ]
   seasons <- split(x, x$year)
   complete <- vapply(seasons, function(s) {
-    identical(s$date, season_dates(s$year[1])) && all(is.finite(s$vpd))
+    expected <- season_dates(s$year[1])
+    nrow(s) == length(expected) &&
+      all(s$date == expected) &&
+      all(is.finite(s$vpd))
   }, logical(1))
   years_qc <- data.frame(county = county, year = as.integer(names(seasons)),
                          valid_days = vapply(seasons, function(s) sum(is.finite(s$vpd)), integer(1)),
