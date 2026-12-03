@@ -1,0 +1,14 @@
+13 county-years with no spatially matched fire records
+     model counties  spearman
+ Daily GEV       36 0.6352319
+ Daily GPD       36 0.6517953
+ 7-day GEV       36 0.6565832
+    county  gev_kpa gev_rank exposed_buildings count_rank valid_land_buildings
+ Deschutes 3.245827       19             27307          1               108218
+ Josephine 3.788025        7             17806          2                52037
+   Sherman 4.346740        1               160         20                 2108
+ pct_buildings_high share_rank
+          25.233325          2
+          34.217960          1
+           7.590133         10
+Finished. Results are in Final_outputs 
