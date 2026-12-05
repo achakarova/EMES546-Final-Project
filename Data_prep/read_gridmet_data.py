@@ -6,7 +6,7 @@ year_max = 2024 # final year for historical data
 weather_type_list = ['vpd'] # list of weather variables to download/extract
 # NOTE: temperature data is in 'Kelvin' (273K = 0C, 305K = 32C, 373K = 100C)
 # make a new folder for downloaded data
-weather_output_folder = 'WeatherData'
+weather_output_folder = 'OR_Weather'
 os.makedirs(weather_output_folder, exist_ok = True)
 
 # load netcdf (.nc) files from GridMet api

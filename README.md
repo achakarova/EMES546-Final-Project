@@ -35,7 +35,7 @@ We studied all 36 Oregon counties during May–October. The weather record cover
 
 ## Reproduce the final comparisons
 
-Change to the main project directory. The raw spatial datasets are not bundled with this repository.
+Change the working-directory paths in the R and Bash scripts to your project folder before running them. The raw spatial datasets are not bundled with this repository.
 
 To regenerate the final tables and figures from the included CSVs, run this in a terminal with R and `ggplot2` installed:
 
@@ -49,10 +49,10 @@ This step reads `oregon_fire_data.csv`, `oregon_county_wildfire_exposure.csv`, `
 
 ### Download the weather files on Windows
 
-Place `read_gridmet_data.py` and its helper `gridmetter.py` together in `data_prep/`. In the downloader, set `weather_output_folder = "OR_Weather"` instead of `"WeatherData"` so the files go where the R script expects them. From the main project directory, run:
+Run the downloader from the main project directory. It saves annual VPD NetCDF files in OR_Weather/. From the main project directory, run:
 
 ```powershell
-py data_prep/read_gridmet_data.py
+py Data_prep/read_gridmet_data.py
 ```
 
 The downloader requests `vpd_1991.nc` through `vpd_2024.nc` and skips existing files. If the files are already in `OR_Weather/`, skip this step. The older `aggregate_gridmet_data_to_shape.py` workflow produced county weather CSVs; this project reads the NetCDF files directly and does not need those CSVs or the county grid-point folders.

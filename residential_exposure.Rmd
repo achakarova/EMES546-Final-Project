@@ -7,7 +7,7 @@ output: html_document
 ```{r}
 install.packages(c(
   "sf", "terra", "dplyr",
-  "ggplot2", "tigris", "tidyr"
+  "ggplot2", "tigris", "tidyr", "exactextractr"
 ))
 ```
 
